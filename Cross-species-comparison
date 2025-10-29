@@ -1,0 +1,104 @@
+#### Load libraries
+
+library(Seurat)
+library(dplyr)
+library(Matrix)
+
+#### Generate normalized pseudobulk expression matrices
+
+## Import data
+
+all_surface_genes = read.csv("./Surface_genie_shortlist.csv", header=F)$V1 # This is list of Surface Genie identified cell-surface genes (mouse list), that was converted to human homologs with homologene() and intersected with remaining genes in the human/mouse cross-species analysis. The cell-surface gene list is available as a separate file on the present github repository.
+joint_dbase <- readRDS("./Integrated.rds") # Seurat object containing human lumbar, human cervical and mouse lumbar single nucleus data.
+joint_dbase = subset(joint_dbase, idents = "GLUT-TAC3-POU4F1-B", invert=T) # Remove cell classes that are not in all samples
+joint_dbase = subset(joint_dbase, features = all_surface_genes) # Only keep cell-surface genes
+
+DefaultAssay(joint_dbase) = "integrated" # Contains raw counts
+Idents(joint_dbase) = factor(Idents(joint_dbase), levels = names(table(Idents(joint_dbase)))) # Fix order of cell types
+joint_dbase <- NormalizeData(object = joint_dbase, normalization.method = "LogNormalize", scale.factor = 10000) # Need to renormalize as the source data has CCA adjusted values in the data slot
+
+## Isolate individual datasets and generate pseudocounts for all
+
+gitler_dbase = subset(joint_dbase, subset = species == "Human_Gitler") # Human cervical spinal cord snRNA-seq data from Gautier et al. 2023. Neuron
+price_dbase  = subset(joint_dbase, subset = species == "Human_Price") # Human lumbar spinal cord snRNA-seq data from Gabriel et al. (present manuscript)
+pool_dbase  = subset(joint_dbase, subset = species == "Mouse") # Mouse lumbar spinal cord snRNA-seq data from Gabriel et al. (present manuscript)
+
+pseudo_all = PseudobulkExpression(joint_dbase, layer = "counts", group.by = "ident", method="average")
+pseudo_all = pseudo_all$integrated
+pseudo_all = as.data.frame(pseudo_all)
+
+pseudo_gitler = PseudobulkExpression(gitler_dbase, layer = "counts", group.by = "ident", method="average")
+pseudo_gitler = pseudo_gitler$integrated
+pseudo_gitler = as.data.frame(pseudo_gitler)
+write.csv(pseudo_gitler, "PseudoBulk_SurfaceGenie_NORMALIZED_Gitler.csv")
+
+
+pseudo_price = PseudobulkExpression(price_dbase, layer = "counts", group.by = "ident", method="average")
+pseudo_price = pseudo_price$integrated
+pseudo_price = as.data.frame(pseudo_price)
+write.csv(pseudo_price, "PseudoBulk_SurfaceGenie_NORMALIZED_Price.csv")
+
+pseudo_pool = PseudobulkExpression(pool_dbase, layer = "counts", group.by = "ident", method="average")
+pseudo_pool = pseudo_pool$integrated
+pseudo_pool = as.data.frame(pseudo_pool)
+write.csv(pseudo_pool, "PseudoBulk_SurfaceGenie_NORMALIZED_Mouse.csv")
+
+## Load normalized (aggregated counts/neuron type count. This matrix contains all Mouse SurfaceGenie (humanized) identified cell-surface proteins that are present in the final gene-set of our integrated data.
+# pseudo_gitler = read.csv("PseudoBulk_SurfaceGenie_NORMALIZED_Gitler.csv", header=T, row.names=1)
+# pseudo_price = read.csv("PseudoBulk_SurfaceGenie_NORMALIZED_Price.csv", header=T, row.names=1)
+# pseudo_pool = read.csv("PseudoBulk_SurfaceGenie_NORMALIZED_Mouse.csv", header=T, row.names=1)
+
+surface_genes = row.names(pseudo_pool)
+
+#### Identify the most variable cell-surface genes across the three datasets
+
+gitler_dbase <- ScaleData(gitler_dbase, features = VariableFeatures(object=gitler_dbase)) # Z -scores gene expression value along cells
+price_dbase <- ScaleData(price_dbase, features = VariableFeatures(object=price_dbase))
+pool_dbase <- ScaleData(pool_dbase, features = VariableFeatures(object=pool_dbase)) 
+
+gitler_dbase <- FindVariableFeatures(object = gitler_dbase, selection.method = "vst", nfeatures = 150, loess.span = 0.3, clip.max = "auto") #Identify top 150 most variable cell-surface protein encoding genes (cell-surface genes displaying most differential labeling of spinal cord neuron types.
+VariableFeaturePlot(object = gitler_dbase)
+gitler_top = VariableFeatures(object = gitler_dbase)
+
+price_dbase <- FindVariableFeatures(object = price_dbase, selection.method = "vst", nfeatures = 150, loess.span = 0.3, clip.max = "auto")
+VariableFeaturePlot(object = price_dbase)
+price_top = VariableFeatures(object = price_dbase)
+
+pool_dbase <- FindVariableFeatures(object = pool_dbase, selection.method = "vst", nfeatures = 150, loess.span = 0.3, clip.max = "auto")
+VariableFeaturePlot(object = pool_dbase)
+pool_top = VariableFeatures(object=pool_dbase)
+
+var_surface = unique(c(gitler_top, price_top, pool_top)) # Create list of most variable cell-surface genes across the three samples.
+length(var_surface)
+
+write.csv(var_surface, "variable_surface_genes.csv")
+
+a=rep(0, 49)
+for (i in 1:length(a)){
+  a[i] = cor(pseudo_gitler[var_surface,i], pseudo_price[var_surface,i], method = 'spearman')
+}
+
+mean(a)
+sd(a)
+
+write.csv(a, "human_spearman.csv")
+
+## Calculate Spearman correlation for human (lumbar) to mouse(lumbar) comparison 
+
+b=rep(0, 49)
+for (i in 1:length(b)){
+  b[i] = cor(pseudo_pool[var_surface,i], pseudo_price[var_surface,i], method = 'spearman')
+}
+
+mean(b)
+sd(b)
+
+write.csv(b, "species_spearman.csv")
+
+t_test = t.test(a, b)
+
+
+#### Write out Variable Cell Surface Gene Pseudobulk Matrices
+
+write.csv(pseudo_pool[var_surface,], "Mouse_variable_cell_surface_pseudobulk.csv")
+write.csv(pseudo_price[var_surface,], "Human_Price_variable_cell_surface_pseudobulk.csv")
